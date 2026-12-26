@@ -1,0 +1,12 @@
+create table public.roles(user_id uuid references auth.users(id) on delete cascade, role text not null, primary key(user_id,role));
+create table public.content(key text primary key,value jsonb not null);
+create table public.audit(id bigint generated always as identity primary key, actor uuid, key text, changed_at timestamptz default now(), old_value jsonb, new_value jsonb);
+alter table public.roles enable row level security; alter table public.content enable row level security; alter table public.audit enable row level security;
+create policy own_roles on public.roles for select to authenticated using(user_id=auth.uid());
+create function public.can_edit(k text) returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.roles where user_id=auth.uid() and (role='super' or role=case when k in ('leaders','primeMinister','ministries') then 'cabinet' when k in ('founders','history','stats','announcements','foreign') then 'home' when k='regions' then 'regions' when k in ('constitution','acts','amendments') then 'law' when k in ('parliament','hansard','motions','questions') then 'parliament' when k in ('ranks','army','armyHistory','members') then 'army' when k in ('mnbc','board','mnbcCabinet','assets','financial','shares','dividend','production') then 'mnbc' when k='judiciary' then 'judiciary' when k='news' then 'news' end)); $$;
+create policy public_read on public.content for select to anon,authenticated using(true);
+create policy edit_insert on public.content for insert to authenticated with check(public.can_edit(key));
+create policy edit_update on public.content for update to authenticated using(public.can_edit(key)) with check(public.can_edit(key));
+create policy audit_read on public.audit for select to authenticated using(exists(select 1 from public.roles where user_id=auth.uid() and role='super'));
+create function public.log_change() returns trigger language plpgsql security definer set search_path=public as $$ begin insert into public.audit(actor,key,old_value,new_value) values(auth.uid(),new.key,case when TG_OP='UPDATE' then old.value else null end,new.value);return new;end; $$;
+create trigger content_audit after insert or update on public.content for each row execute function public.log_change();
